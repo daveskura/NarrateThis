@@ -19,6 +19,8 @@ import java.io.File
 data class NarrationState(
     val docId: String? = null,
     val title: String = "",
+    /** Drive file type of the document, so it can be downloaded again. */
+    val mimeType: String = GOOGLE_DOC,
     val doc: DocText? = null,
     val index: Int = 0,
     val isPlaying: Boolean = false,
@@ -41,6 +43,8 @@ data class NarrationState(
     val chunkCount: Int get() = doc?.chunks?.size ?: 0
     val progress: Float get() = if (chunkCount <= 1) 0f else index.toFloat() / (chunkCount - 1)
     val currentParagraph: Int get() = doc?.chunks?.getOrNull(index)?.paragraph ?: 0
+    /** Index into [DocText.chapters], or -1 before the first chapter / when there are none. */
+    val currentChapter: Int get() = doc?.chapterAt(currentParagraph) ?: -1
 }
 
 data class EngineOption(val name: String, val label: String)
@@ -143,7 +147,7 @@ class Narrator private constructor(private val context: Context) {
     // ---- Loading ----
 
     /** Loads a document's text and jumps to where the user last left off in it. */
-    fun load(docId: String, title: String, text: String) {
+    fun load(docId: String, title: String, text: String, mimeType: String = GOOGLE_DOC) {
         pause()
         cacheFile(docId).apply { parentFile?.mkdirs() }.writeText(text)
         val doc = DocText(text, maxChunkLength = maxChunkLength())
@@ -151,8 +155,11 @@ class Narrator private constructor(private val context: Context) {
         prefs.edit {
             putString(KEY_LAST_ID, docId)
             putString(KEY_LAST_TITLE, title)
+            putString(KEY_LAST_MIME, mimeType)
         }
-        _state.update { it.copy(docId = docId, title = title, doc = doc, index = index) }
+        _state.update {
+            it.copy(docId = docId, title = title, mimeType = mimeType, doc = doc, index = index)
+        }
     }
 
     /** Reloads the last document from the on-device copy (works offline). */
@@ -161,18 +168,28 @@ class Narrator private constructor(private val context: Context) {
         val id = prefs.getString(KEY_LAST_ID, null) ?: return false
         val title = prefs.getString(KEY_LAST_TITLE, "") ?: ""
         val text = cachedText(id) ?: return false
-        load(id, title, text)
+        load(id, title, text, lastMimeType())
         return true
     }
 
     fun cachedText(docId: String): String? = cacheFile(docId).takeIf { it.exists() }?.readText()
 
+    /** The Drive "modified" time of the saved copy, recorded for OCR'd files (see [saveVersion]). */
+    fun savedVersion(docId: String): String? = prefs.getString("version_$docId", null)
+
+    fun saveVersion(docId: String, modifiedTime: String) =
+        prefs.edit { putString("version_$docId", modifiedTime) }
+
     /** The last document opened, if any, with its saved progress (0..1). */
-    fun lastDoc(): Triple<String, String, Float>? {
+    fun lastDoc(): LastDoc? {
         val id = prefs.getString(KEY_LAST_ID, null) ?: return null
         if (!cacheFile(id).exists()) return null
-        return Triple(id, prefs.getString(KEY_LAST_TITLE, "") ?: "", savedProgress(id) ?: 0f)
+        return LastDoc(
+            id, prefs.getString(KEY_LAST_TITLE, "") ?: "", lastMimeType(), savedProgress(id) ?: 0f,
+        )
     }
+
+    private fun lastMimeType() = prefs.getString(KEY_LAST_MIME, GOOGLE_DOC) ?: GOOGLE_DOC
 
     fun savedProgress(docId: String): Float? =
         if (prefs.contains(pctKey(docId))) prefs.getFloat(pctKey(docId), 0f) else null
@@ -236,6 +253,30 @@ class Narrator private constructor(private val context: Context) {
         val target = if (s.index > p.firstChunk) p.firstChunk
         else doc.paragraphs.getOrNull(s.currentParagraph - 1)?.firstChunk ?: 0
         seekTo(target)
+    }
+
+    fun nextChapter() {
+        val s = _state.value
+        val doc = s.doc ?: return
+        doc.chapters.getOrNull(s.currentChapter + 1)?.let { seekToParagraph(it.paragraph) }
+    }
+
+    /** Restarts the current chapter, or goes to the previous one if already at its start. */
+    fun previousChapter() {
+        val s = _state.value
+        val doc = s.doc ?: return
+        val current = doc.chapters.getOrNull(s.currentChapter)
+        val currentStart = current?.let { doc.paragraphs[it.paragraph].firstChunk }
+        if (currentStart != null && s.index > currentStart) {
+            seekTo(currentStart)
+        } else {
+            val previous = doc.chapters.getOrNull(s.currentChapter - 1)
+            if (previous != null) seekToParagraph(previous.paragraph) else seekTo(0)
+        }
+    }
+
+    fun seekToChapter(chapter: Int) {
+        _state.value.doc?.chapters?.getOrNull(chapter)?.let { seekToParagraph(it.paragraph) }
     }
 
     fun seekToParagraph(paragraph: Int) {
@@ -456,6 +497,7 @@ class Narrator private constructor(private val context: Context) {
     companion object {
         private const val KEY_LAST_ID = "last_doc_id"
         private const val KEY_LAST_TITLE = "last_doc_title"
+        private const val KEY_LAST_MIME = "last_doc_mime"
         private const val KEY_RATE = "rate"
         private const val KEY_ENGINE = "engine"
         private const val KEY_PITCH = "pitch"

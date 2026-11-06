@@ -41,6 +41,46 @@ class DocTextTest {
     }
 
     @Test
+    fun usesTopLevelHeadingsAsChapters() {
+        val text = listOf(
+            "${headingMarker(0)}My Novel",
+            "A foreword paragraph.",
+            "${headingMarker(1)}The Storm",
+            "${headingMarker(2)}Morning",
+            "Rain fell.",
+            "${headingMarker(1)}The Calm",
+            "All was quiet.",
+        ).joinToString("\n")
+        val doc = DocText(text)
+        assertEquals(listOf("My Novel", "The Storm", "The Calm"), doc.chapters.map { it.title })
+        assertEquals(listOf(0, 2, 5), doc.chapters.map { it.paragraph })
+        // Markers are never spoken.
+        assertEquals("The Storm", doc.chunkText(doc.paragraphs[2].firstChunk))
+        assertEquals(2, doc.paragraphs[3].heading)
+        assertEquals(1, doc.chapterAt(4)) // "Rain fell." is in "The Storm"
+    }
+
+    @Test
+    fun findsChapterTitlesInPlainText() {
+        val text = "Title page\nChapter 1: Arrival\nShe came.\nPart of me knew.\n" +
+            "CHAPTER XII\nBook review\nChapter Twenty-One\nPrologue\nThe end."
+        val doc = DocText(text)
+        assertEquals(
+            listOf("Chapter 1: Arrival", "CHAPTER XII", "Chapter Twenty-One", "Prologue"),
+            doc.chapters.map { it.title },
+        )
+        assertEquals(-1, doc.chapterAt(0)) // the title page comes before the first chapter
+    }
+
+    @Test
+    fun readsWordHeadingStyles() {
+        assertEquals(0, styleHeadingLevel("Title"))
+        assertEquals(1, styleHeadingLevel("Heading1"))
+        assertEquals(2, styleHeadingLevel("heading 2"))
+        assertEquals(null, styleHeadingLevel("Normal"))
+    }
+
+    @Test
     fun emptyDocumentHasNoChunks() {
         val doc = DocText("  \n\n ")
         assertEquals(0, doc.chunks.size)

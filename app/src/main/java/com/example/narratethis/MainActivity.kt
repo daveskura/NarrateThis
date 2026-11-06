@@ -1,7 +1,9 @@
 package com.example.narratethis
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.provider.MediaStore
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -10,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -32,6 +35,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -131,6 +135,12 @@ fun App(vm: MainViewModel = viewModel()) {
             vm.dismissError()
         }
     }
+    LaunchedEffect(ui.notice) {
+        ui.notice?.let {
+            vm.dismissNotice()
+            snackbar.showSnackbar(it)
+        }
+    }
     LaunchedEffect(narration.ttsError) {
         narration.ttsError?.let { snackbar.showSnackbar(it) }
     }
@@ -139,7 +149,7 @@ fun App(vm: MainViewModel = viewModel()) {
         Screen.Docs -> DocsScreen(ui, vm, snackbar)
         Screen.Player -> {
             BackHandler { vm.showDocs() }
-            PlayerScreen(narration, vm, onPlay, snackbar)
+            PlayerScreen(narration, ui.loading, ui.status, vm, onPlay, snackbar)
         }
     }
 }
@@ -147,6 +157,40 @@ fun App(vm: MainViewModel = viewModel()) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DocsScreen(ui: UiState, vm: MainViewModel, snackbar: SnackbarHostState) {
+    // Photograph pages with the camera app, or pick photos from the gallery, and read them.
+    val context = LocalContext.current
+    val hasCamera = remember {
+        Intent(MediaStore.ACTION_IMAGE_CAPTURE).resolveActivity(context.packageManager) != null
+    }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) {
+        vm.onPhotoTaken(it)
+    }
+    val launchCamera = {
+        runCatching { takePhoto.launch(vm.newPhotoUri()) }.onFailure { vm.onPhotoTaken(false) }
+        Unit
+    }
+    val pickImages = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(MAX_GALLERY_IMAGES)
+    ) { uris -> if (uris.isNotEmpty()) vm.readImages(uris) }
+
+    if (ui.capturedPages > 0 && !ui.loading) {
+        val pages = if (ui.capturedPages == 1) "1 page" else "${ui.capturedPages} pages"
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("$pages photographed") },
+            text = { Text("Take a photo of the next page, or start reading.") },
+            confirmButton = {
+                TextButton(onClick = vm::readPhotos) { Text("Start reading") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = vm::discardPhotos) { Text("Cancel") }
+                    TextButton(onClick = launchCamera) { Text("Next page") }
+                }
+            },
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -161,7 +205,7 @@ fun DocsScreen(ui: UiState, vm: MainViewModel, snackbar: SnackbarHostState) {
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-            if (ui.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            LoadingBar(ui.loading, ui.status)
 
             ui.lastDoc?.let { last ->
                 Card(
@@ -187,13 +231,39 @@ fun DocsScreen(ui: UiState, vm: MainViewModel, snackbar: SnackbarHostState) {
                 }
             }
 
+            Row(
+                Modifier.fillMaxWidth().padding(16.dp, 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (hasCamera) OutlinedButton(
+                    onClick = launchCamera, enabled = !ui.loading, modifier = Modifier.weight(1f),
+                ) {
+                    Icon(painterResource(R.drawable.ic_camera), null)
+                    Spacer(Modifier.size(8.dp))
+                    Text("Take photo")
+                }
+                OutlinedButton(
+                    onClick = {
+                        pickImages.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    enabled = !ui.loading,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(painterResource(R.drawable.ic_gallery), null)
+                    Spacer(Modifier.size(8.dp))
+                    Text("From gallery")
+                }
+            }
+
             if (!ui.authorized) {
                 Column(
                     Modifier.fillMaxWidth().padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        "Connect your Google account to pick a Google Doc to listen to.",
+                        "Connect your Google account to pick a document, PDF or image to listen to.",
                         style = MaterialTheme.typography.bodyLarge,
                     )
                     Spacer(Modifier.height(16.dp))
@@ -215,7 +285,7 @@ fun DocsScreen(ui: UiState, vm: MainViewModel, snackbar: SnackbarHostState) {
             OutlinedTextField(
                 value = ui.search,
                 onValueChange = vm::setSearch,
-                label = { Text("Search your Google Docs") },
+                label = { Text("Search your Drive") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { vm.refresh() }),
@@ -258,6 +328,8 @@ fun DocsScreen(ui: UiState, vm: MainViewModel, snackbar: SnackbarHostState) {
 @Composable
 fun PlayerScreen(
     s: NarrationState,
+    loading: Boolean,
+    status: String?,
     vm: MainViewModel,
     onPlay: () -> Unit,
     snackbar: SnackbarHostState,
@@ -266,6 +338,8 @@ fun PlayerScreen(
     val doc = s.doc ?: return
     var showVoices by remember { mutableStateOf(false) }
     if (showVoices) VoiceSheet(s, narrator, onDismiss = { showVoices = false })
+    var showChapters by remember { mutableStateOf(false) }
+    if (showChapters) ChapterSheet(s, narrator, onDismiss = { showChapters = false })
 
     Scaffold(
         topBar = {
@@ -277,6 +351,14 @@ fun PlayerScreen(
                     }
                 },
                 actions = {
+                    if (doc.chapters.isNotEmpty()) IconButton(onClick = { showChapters = true }) {
+                        Icon(painterResource(R.drawable.ic_chapters), "Chapters")
+                    }
+                    if (s.mimeType != PHONE_SCAN) {
+                        IconButton(onClick = vm::reloadCurrent, enabled = !loading) {
+                            Icon(painterResource(R.drawable.ic_refresh), "Reload from Google Drive")
+                        }
+                    }
                     IconButton(onClick = { showVoices = true }) {
                         Icon(painterResource(R.drawable.ic_voice), "Choose voice")
                     }
@@ -286,7 +368,11 @@ fun PlayerScreen(
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             Surface(tonalElevation = 3.dp) {
-                Controls(s, narrator, onPlay, Modifier.navigationBarsPadding())
+                Controls(
+                    s, narrator, onPlay,
+                    onShowChapters = { showChapters = true },
+                    modifier = Modifier.navigationBarsPadding(),
+                )
             }
         },
     ) { padding ->
@@ -306,6 +392,7 @@ fun PlayerScreen(
             itemsIndexed(doc.paragraphs) { i, p ->
                 val text = doc.paragraphText(i)
                 val isCurrent = i == s.currentParagraph
+                val isHeading = p.heading != null || doc.chapters.any { it.paragraph == i }
                 val styled = buildAnnotatedString {
                     append(text)
                     if (isCurrent) {
@@ -321,8 +408,10 @@ fun PlayerScreen(
                 }
                 Text(
                     styled,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = if (isCurrent) FontWeight.Medium else null,
+                    style = if (isHeading) MaterialTheme.typography.titleLarge
+                    else MaterialTheme.typography.bodyLarge,
+                    fontWeight = if (isHeading) FontWeight.Bold
+                    else if (isCurrent) FontWeight.Medium else null,
                     color = if (isCurrent) MaterialTheme.colorScheme.onSurface
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                     // Tap a paragraph to jump there.
@@ -330,17 +419,62 @@ fun PlayerScreen(
                 )
             }
         }
+        // Drawn over the text, so the document stays where it is while reloading.
+        LoadingBar(loading, status, Modifier.padding(padding))
+    }
+}
+
+/** A progress bar, with what is happening underneath for long jobs such as reading a PDF. */
+@Composable
+private fun LoadingBar(loading: Boolean, status: String?, modifier: Modifier = Modifier) {
+    if (!loading) return
+    Surface(modifier.fillMaxWidth()) {
+        Column {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            status?.let {
+                Text(
+                    it, style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(16.dp, 8.dp),
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun Controls(s: NarrationState, narrator: Narrator, onPlay: () -> Unit, modifier: Modifier) {
+private fun Controls(
+    s: NarrationState,
+    narrator: Narrator,
+    onPlay: () -> Unit,
+    onShowChapters: () -> Unit,
+    modifier: Modifier,
+) {
     // While the slider is being dragged we show where it will land, then seek on release.
     var dragging by remember { mutableStateOf<Float?>(null) }
     val max = (s.chunkCount - 1).coerceAtLeast(1)
     val shown = dragging?.roundToInt() ?: s.index
 
     Column(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        val chapters = s.doc?.chapters.orEmpty()
+        if (chapters.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = narrator::previousChapter) {
+                    Icon(painterResource(R.drawable.ic_chapter_previous), "Previous chapter")
+                }
+                TextButton(onClick = onShowChapters, modifier = Modifier.weight(1f)) {
+                    Text(
+                        chapters.getOrNull(s.currentChapter)?.title ?: "Before ${chapters[0].title}",
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(
+                    onClick = narrator::nextChapter,
+                    enabled = s.currentChapter < chapters.lastIndex,
+                ) {
+                    Icon(painterResource(R.drawable.ic_chapter_next), "Next chapter")
+                }
+            }
+        }
         Slider(
             value = dragging ?: s.index.toFloat(),
             onValueChange = { dragging = it },
@@ -404,6 +538,42 @@ private fun Controls(s: NarrationState, narrator: Narrator, onPlay: () -> Unit, 
                 Icon(painterResource(R.drawable.ic_replay), null)
                 Spacer(Modifier.size(4.dp))
                 Text("Start over")
+            }
+        }
+    }
+}
+
+/** A list of the document's chapters; tap one to jump to it. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChapterSheet(s: NarrationState, narrator: Narrator, onDismiss: () -> Unit) {
+    val chapters = s.doc?.chapters.orEmpty()
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = (s.currentChapter - 2).coerceAtLeast(0)
+    )
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Text(
+            "Chapters", style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 32.dp)) {
+            itemsIndexed(chapters) { i, chapter ->
+                val current = i == s.currentChapter
+                ListItem(
+                    headlineContent = {
+                        Text(
+                            chapter.title, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            fontWeight = if (current) FontWeight.Bold else null,
+                        )
+                    },
+                    leadingContent = {
+                        RadioButton(selected = current, onClick = null)
+                    },
+                    modifier = Modifier.clickable {
+                        narrator.seekToChapter(i)
+                        onDismiss()
+                    },
+                )
             }
         }
     }
@@ -522,6 +692,9 @@ private fun VoiceSheet(s: NarrationState, narrator: Narrator, onDismiss: () -> U
         }
     }
 }
+
+/** How many photos can be picked from the gallery at once. */
+private const val MAX_GALLERY_IMAGES = 30
 
 /** Friendlier text for the most common setup mistake. */
 fun describeError(e: Throwable): String = when {

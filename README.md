@@ -10,12 +10,26 @@ off and remembers where you stopped in every document.
 
 ## ✨ Features
 
-- **Reads straight from Google Drive.** Works with Google Docs, Word files (`.docx`) and plain
-  text files, including files in shared drives.
+- **Reads straight from Google Drive.** Works with Google Docs, Word files (`.docx`), plain
+  text files, **PDFs and images** (photos or scans of pages), including files in shared drives.
+- **Reads scans and photos (OCR).** PDFs and images are read with text recognition that runs
+  entirely on your phone. It works offline, and nothing is uploaded. Long PDFs take a while
+  the first time (the app shows the page it's on), and after that the text is saved, so it
+  opens instantly until the file changes in Drive.
+- **Photograph pages, or pick photos from your gallery.** Tap **Take photo** and snap a
+  page; then take the next page, as many as you like, and tap *Start reading*. Or tap
+  **From gallery** and pick up to 30 photos. The pages are read in order as one document.
+  This works without connecting Google Drive.
 - **Search your Drive** by document name.
 - **Follow along.** The sentence being spoken is highlighted, and the page scrolls with the
   narration.
 - **Tap any paragraph** to jump straight to it.
+- **Skip chapters.** Chapters come from the document's headings (Heading 1, or whichever is
+  the top heading level used). Documents without heading styles fall back to lines like
+  *Chapter 3*, *PART II* or *Prologue*. Open the chapter list to jump to any chapter.
+- **Always the latest version.** Each time you open a document, NarrateThis downloads it
+  again. Tap ⟳ in the player to reload a document you've just edited, without losing
+  your place.
 - **Remembers your place** in every document. The home screen shows a *Continue listening*
   card, and each document in the list shows how much you've heard.
 - **Works offline after the first open.** Documents are saved on your phone, so you can keep
@@ -45,17 +59,30 @@ off and remembers where you stopped in every document.
 > NarrateThis only asks for **read-only** access. It can never change or delete anything in
 > your Drive.
 
+### Reading a printed page or a photo
+1. On the home screen, tap **Take photo** and photograph the page. Hold the phone flat over
+   the page, in good light.
+2. Tap **Next page** to photograph another page, or **Start reading**.
+3. Or tap **From gallery** and pick one or more photos. They're read in the order you pick
+   them.
+
+Scans are kept on your phone (not in Drive). To come back to one later, use the
+*Continue listening* card. The photos themselves are deleted once their text has been read.
+
 ### Listening
 | Control | What it does |
 |---|---|
 | ▶ / ⏸ (big button) | Play or pause. Reading continues through the whole document until you pause. |
 | ⏪ / ⏩ | Previous / next sentence |
 | ⏮ / ⏭ | Start of this paragraph (tap again for the previous one) / next paragraph |
+| ⇤ / ⇥ (above the slider) | Start of this chapter (tap again for the previous one) / next chapter. Tap the chapter name to see all chapters. Shown only when the document has chapters. |
 | Slider | Drag to any point in the document |
 | Speed chips | Change the reading speed |
 | **Stop** | Stop playback and close the notification. Your place is saved. |
 | **Start over** | Go back to the beginning |
 | Tap a paragraph | Jump to that paragraph |
+| ☰ (top right) | List of chapters |
+| ⟳ (top right) | Reload the document from Google Drive, keeping your place (not shown for photos) |
 | 🗣 (top right) | Voice settings: pitch, voice, speech engine |
 
 On Android 13 and newer, the app asks for permission to show notifications the first time you
@@ -133,7 +160,10 @@ Plug in your phone, select it in Android Studio's device menu, and press **Run �
 | *"Google refused sign-in (code 10)"* or *DEVELOPER_ERROR* | The package name or SHA-1 in your OAuth client doesn't match the build. Check steps 2–4. Note that each computer has its own debug key, so it has its own SHA-1. |
 | *Code 7 / network error* when connecting | Usually the same cause as code 10. Otherwise, check your internet connection. |
 | *"Access blocked"* or *"app not available"* | Add your Google account under **Test users** (step 4.3). |
-| A document isn't listed | Only Google Docs, `.docx` and `.txt` files are shown. Try the search box or the ⟳ refresh button. |
+| The app reads an old version of a document | Tap ⟳ in the player. If Drive can't be reached, the app says so and plays the copy saved on your phone. Google sometimes takes a few seconds to make an edit available for download. |
+| No chapters, or the wrong ones | Use Google Docs' *Heading 1* style for chapter titles (*Format → Paragraph styles*), or start each chapter with a line like *Chapter 3*. |
+| A PDF or photo reads badly | Text recognition works best on sharp, well-lit, straight pages, and only for languages written in the Latin alphabet (English, French, Spanish, …). Handwriting isn't supported. |
+| A document isn't listed | Only Google Docs, `.docx`, `.txt`, PDF and image files are shown. Try the search box or the ⟳ refresh button. |
 | No sound, or a robotic voice | Open 🗣 Voice settings. Make sure *Speech Services by Google* is installed, or pick another engine and download a voice in that engine's app. |
 | Narration stops when the screen turns off | Allow the notification permission. Also turn off battery optimisation for NarrateThis in Android's settings. |
 | Works on your PC's build but not after building on another PC | Add a second Android OAuth client with the other PC's SHA-1. Do the same for a signed release build. |
@@ -148,8 +178,9 @@ Written in Kotlin with Jetpack Compose. It has no backend.
 |---|---|
 | `MainActivity.kt` | All the Compose UI: document list, player, voice settings sheet |
 | `MainViewModel.kt` | Screen state, sign-in flow, document loading |
-| `GoogleDrive.kt` | Google sign-in (Play services `AuthorizationClient`, read-only Drive scope) and calls to the Drive REST v3 API. Exports Google Docs as text and extracts text from `.docx` files. |
-| `DocText.kt` | Splits text into paragraphs and sentences (`BreakIterator`), and splits very long sentences so the speech engine accepts them |
+| `GoogleDrive.kt` | Google sign-in (Play services `AuthorizationClient`, read-only Drive scope) and calls to the Drive REST v3 API. Exports Google Docs as `.docx` (so headings are kept) and extracts the text and headings from `.docx` files. |
+| `Ocr.kt` | Text recognition with ML Kit, on the phone: renders PDF pages with Android's `PdfRenderer`, straightens photos using their EXIF rotation, and joins the recognised lines into paragraphs |
+| `DocText.kt` | Splits text into paragraphs and sentences (`BreakIterator`), finds chapters, and splits very long sentences so the speech engine accepts them |
 | `Narrator.kt` | Wraps Android `TextToSpeech`. Speaks a whole paragraph per utterance so the voice sounds natural, keeps the next paragraphs queued, follows word progress to update the highlight, and saves your place. |
 | `NarrationService.kt` | Foreground media service and notification, so playback continues in the background |
 

@@ -17,7 +17,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -28,6 +30,15 @@ import kotlin.coroutines.resumeWithException
 const val GOOGLE_DOC = "application/vnd.google-apps.document"
 const val WORD_DOC = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 const val PLAIN_TEXT = "text/plain"
+const val PDF = "application/pdf"
+/** Photos of pages taken or picked on the phone; their text exists only on the phone. */
+const val PHONE_SCAN = "application/x-narratethis-scan"
+
+/** Scanned PDFs and photos are read with text recognition (OCR). */
+fun needsOcr(mimeType: String) = mimeType == PDF || mimeType.startsWith("image/")
+
+/** Progress of a long download or text recognition, e.g. "Reading page 3 of 40…". */
+typealias ProgressListener = (String) -> Unit
 
 data class DriveDoc(
     val id: String,
@@ -36,9 +47,11 @@ data class DriveDoc(
     val mimeType: String = GOOGLE_DOC,
 ) {
     val kind: String
-        get() = when (mimeType) {
-            GOOGLE_DOC -> "Google Doc"
-            WORD_DOC -> "Word file"
+        get() = when {
+            mimeType == GOOGLE_DOC -> "Google Doc"
+            mimeType == WORD_DOC -> "Word file"
+            mimeType == PDF -> "PDF"
+            mimeType.startsWith("image/") -> "Image"
             else -> "Text file"
         }
 }
@@ -94,12 +107,13 @@ class GoogleDrive(context: Context) {
     }.onFailure { Log.w(TAG, "about failed", it) }.getOrNull()
 
     /**
-     * Lists Google Docs, Word files and text files (including shared drives), newest first,
-     * optionally filtered by a name search.
+     * Lists Google Docs, Word files, text files, PDFs and images (including shared drives),
+     * newest first, optionally filtered by a name search.
      */
     suspend fun listDocs(search: String = ""): List<DriveDoc> {
         val query = buildString {
-            append("(mimeType='$GOOGLE_DOC' or mimeType='$WORD_DOC' or mimeType='$PLAIN_TEXT')")
+            append("(mimeType='$GOOGLE_DOC' or mimeType='$WORD_DOC' or mimeType='$PLAIN_TEXT'")
+            append(" or mimeType='$PDF' or mimeType contains 'image/')")
             append(" and trashed=false")
             if (search.isNotBlank()) {
                 append(" and name contains '")
@@ -122,25 +136,65 @@ class GoogleDrive(context: Context) {
         }
     }
 
-    /** Downloads a document's text: Google Docs are exported, Word files are unpacked. */
-    suspend fun fetchText(doc: DriveDoc): String {
+    /**
+     * Downloads a document's text. Google Docs are exported as Word files so their headings
+     * (used as chapters) are kept; Word files are unpacked; PDFs and images are read with
+     * on-device text recognition, which reports page-by-page [progress].
+     */
+    suspend fun fetchText(doc: DriveDoc, progress: ProgressListener = {}): String {
         val text = when (doc.mimeType) {
-            GOOGLE_DOC -> String(getBytes("$API/files/${enc(doc.id)}/export?mimeType=${enc(PLAIN_TEXT)}"))
+            PDF -> {
+                progress("Downloading PDF…")
+                val file = File(appContext.cacheDir, "ocr.pdf")
+                try {
+                    request("$API/files/${enc(doc.id)}?alt=media&supportsAllDrives=true") { input ->
+                        file.outputStream().use { input.copyTo(it) }
+                    }
+                    Ocr.pdfToText(file) { page, pages -> progress("Reading page $page of $pages…") }
+                } finally {
+                    file.delete()
+                }
+            }
+            GOOGLE_DOC -> try {
+                getBytes("$API/files/${enc(doc.id)}/export?mimeType=${enc(WORD_DOC)}")
+                    .let { withContext(Dispatchers.Default) { docxToText(it) } }
+            } catch (e: ConsentRequiredException) {
+                throw e
+            } catch (e: Exception) {
+                // e.g. a document too large to export as .docx: plain text still works.
+                Log.w(TAG, "docx export failed, using plain text", e)
+                String(getBytes("$API/files/${enc(doc.id)}/export?mimeType=${enc(PLAIN_TEXT)}"))
+            }
             WORD_DOC -> download(doc.id).let { withContext(Dispatchers.Default) { docxToText(it) } }
-            else -> String(download(doc.id))
+            else -> if (doc.mimeType.startsWith("image/")) {
+                progress("Downloading image…")
+                val bytes = download(doc.id)
+                progress("Reading text in the image…")
+                Ocr.imageToText(bytes)
+            } else String(download(doc.id))
         }
         return text.removePrefix("﻿")
     }
+
+    /** When a file was last changed in Drive (an RFC 3339 timestamp). */
+    suspend fun modifiedTime(id: String): String =
+        JSONObject(get("$API/files/${enc(id)}?fields=modifiedTime&supportsAllDrives=true"))
+            .optString("modifiedTime")
 
     private suspend fun download(id: String) =
         getBytes("$API/files/${enc(id)}?alt=media&supportsAllDrives=true")
 
     private suspend fun get(url: String): String = String(getBytes(url))
 
-    /** GET with the bearer token; on a 401 the token is refreshed once and the call retried. */
-    private suspend fun getBytes(url: String): ByteArray {
+    private suspend fun getBytes(url: String): ByteArray = request(url) { it.readBytes() }
+
+    /**
+     * GET with the bearer token, handing the response body to [read]. On a 401 the token is
+     * refreshed once and the call retried.
+     */
+    private suspend fun <T> request(url: String, read: (InputStream) -> T): T {
         return try {
-            httpGet(url, authorize())
+            httpGet(url, authorize(), read)
         } catch (e: UnauthorizedException) {
             accessToken?.let { stale ->
                 withContext(Dispatchers.IO) {
@@ -148,18 +202,25 @@ class GoogleDrive(context: Context) {
                 }
             }
             accessToken = null
-            httpGet(url, authorize())
+            httpGet(url, authorize(), read)
         }
     }
 
-    private suspend fun httpGet(url: String, token: String): ByteArray = withContext(Dispatchers.IO) {
+    private suspend fun <T> httpGet(
+        url: String,
+        token: String,
+        read: (InputStream) -> T,
+    ): T = withContext(Dispatchers.IO) {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 15_000
             conn.readTimeout = 30_000
             conn.setRequestProperty("Authorization", "Bearer $token")
+            // Always fetch the latest version of a document, never a cached copy.
+            conn.useCaches = false
+            conn.setRequestProperty("Cache-Control", "no-cache")
             when (val code = conn.responseCode) {
-                in 200..299 -> conn.inputStream.use { it.readBytes() }
+                in 200..299 -> conn.inputStream.use(read)
                 401 -> throw UnauthorizedException()
                 else -> {
                     val body = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
@@ -184,7 +245,10 @@ class GoogleDrive(context: Context) {
     }
 }
 
-/** Pulls the paragraphs of text out of a .docx file (word/document.xml). */
+/**
+ * Pulls the paragraphs of text out of a .docx file (word/document.xml). Headings and titles
+ * are marked with [headingMarker] so they can be used as chapters.
+ */
 internal fun docxToText(bytes: ByteArray): String {
     ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
         while (true) {
@@ -195,16 +259,39 @@ internal fun docxToText(bytes: ByteArray): String {
             parser.setInput(zip, "UTF-8")
             val out = StringBuilder()
             var inText = false
+            // Start offset and heading level of each open paragraph (they can nest in text boxes).
+            val paragraphStarts = ArrayDeque<Int>()
+            val paragraphLevels = ArrayDeque<Int?>()
             while (parser.next() != XmlPullParser.END_DOCUMENT) {
                 when (parser.eventType) {
                     XmlPullParser.START_TAG -> when (parser.name) {
+                        "w:p" -> {
+                            paragraphStarts.addLast(out.length)
+                            paragraphLevels.addLast(null)
+                        }
+                        "w:pStyle", "w:outlineLvl" -> if (paragraphLevels.isNotEmpty()) {
+                            val value = parser.getAttributeValue(null, "w:val").orEmpty()
+                            val level = if (parser.name == "w:pStyle") styleHeadingLevel(value)
+                            else value.toIntOrNull()?.takeIf { it in 0..8 }?.plus(1)
+                            if (level != null && paragraphLevels.last() == null) {
+                                paragraphLevels.removeLast()
+                                paragraphLevels.addLast(level)
+                            }
+                        }
                         "w:t" -> inText = true
                         "w:tab" -> out.append(' ')
                         "w:br", "w:cr" -> out.append('\n')
                     }
                     XmlPullParser.END_TAG -> when (parser.name) {
                         "w:t" -> inText = false
-                        "w:p" -> out.append('\n')
+                        "w:p" -> {
+                            val start = paragraphStarts.removeLastOrNull()
+                            val level = paragraphLevels.removeLastOrNull()
+                            if (start != null && level != null && out.length > start) {
+                                out.insert(start, headingMarker(level))
+                            }
+                            out.append('\n')
+                        }
                     }
                     XmlPullParser.TEXT -> if (inText) out.append(parser.text)
                 }
@@ -215,7 +302,14 @@ internal fun docxToText(bytes: ByteArray): String {
     throw IOException("This Word file has no readable text")
 }
 
-private suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { cont ->
+/** "Title" -> 0, "Heading1" / "heading 2" -> 1 / 2, anything else -> null. */
+internal fun styleHeadingLevel(styleId: String): Int? {
+    val id = styleId.replace(" ", "").lowercase()
+    if (id == "title") return 0
+    return Regex("heading([1-9])").matchEntire(id)?.groupValues?.get(1)?.toInt()
+}
+
+internal suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { cont ->
     addOnSuccessListener { cont.resume(it) }
     addOnFailureListener { cont.resumeWithException(it) }
     addOnCanceledListener { cont.cancel() }
