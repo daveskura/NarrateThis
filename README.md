@@ -204,6 +204,24 @@ Documents are saved in the app's private storage for offline listening.
 
 ---
 
+## 🔑 Check that an APK is genuine
+
+Every official release is signed with the same key. You can check that a copy is genuine by comparing its
+certificate fingerprint with this one:
+
+- Package name: `io.github.daveskura.narratethis`
+- Certificate SHA-256:
+
+```
+CA:37:CD:85:EC:5C:CA:92:DE:95:BB:91:BE:50:44:EC:CC:F1:CF:F1:4B:59:BC:63:9F:94:9F:39:0D:70:03:4F
+```
+
+To see the fingerprint of an APK, run `apksigner verify --print-certs NarrateThis.apk` (`apksigner` comes with the
+Android SDK build tools). It prints the same value in lowercase without the colons. This is not the file
+checksum that GitHub shows beside a download.
+
+---
+
 ## 🔒 Privacy
 
 - The app asks only for **read-only** Drive access.
