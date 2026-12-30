@@ -8,7 +8,7 @@ This is free and takes about 10 minutes.
 3. **APIs & Services → OAuth consent screen** (a.k.a. "Google Auth Platform"):
    - User type: **External**. App name: NarrateThis. Fill in your email where asked.
    - **Data access / Scopes**: add `https://www.googleapis.com/auth/drive.readonly`.
-   - **Audience / Test users**: add your own Google account (dskura@gmail.com).
+   - **Audience / Test users**: add your own Google account.
    - Leave the app in **Testing** mode. No verification is needed for your own use.
 4. **APIs & Services → Credentials → Create credentials → OAuth client ID**:
    - Application type: **Android**
