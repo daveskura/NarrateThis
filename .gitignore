@@ -14,3 +14,10 @@
 .cxx
 local.properties
 .kotlin
+
+# Signing keys and built apps
+*.jks
+*.keystore
+keystore.properties
+*.apk
+*.aab

@@ -21,5 +21,13 @@ This is free and takes about 10 minutes.
    test app: tap **Continue**.
 
 If you see "DEVELOPER_ERROR", the package name or SHA-1 in step 4 doesn't match.
-If you later build a signed release APK, add a second Android OAuth client with the
-release key's SHA-1.
+
+## The signed release APK
+
+The released APK is signed with a different key, so it needs a second Android OAuth client
+in the same project:
+
+- Package name: `com.dskura.narratethis`
+- SHA-1: `1F:85:EA:B6:69:28:B4:80:95:31:34:48:28:17:D7:03:79:93:16:6F`
+
+Friends who want to use Google Drive must also be added under **Audience / Test users**.

@@ -48,6 +48,21 @@ off and remembers where you stopped in every document.
 
 ---
 
+## 📥 Install
+
+You need an Android phone running Android 8 or newer.
+
+1. On the phone, download the APK from the
+   [latest release](https://github.com/daveskura/NarrateThis/releases/latest).
+2. Open it, and allow installs from your browser if Android asks. It may warn that the
+   developer is unknown, which is normal for apps from outside the Play Store.
+
+**Take photo** and **From gallery** work right away. **Google Drive works only for Google accounts
+that Dave has added as testers**, so ask him to add yours first. Without that, Google shows
+*"Access blocked"*.
+
+---
+
 ## 📱 Using the app
 
 ### First launch
@@ -96,8 +111,8 @@ For the default narrator voice to work **without internet**, open 🗣 Voice set
 
 ## 🛠 Building it yourself
 
-The app isn't on the Play Store, so you build it with Android Studio. This takes about
-20 minutes, including a one-time Google Cloud setup.
+You only need this if you want to change the app or use your own Google Cloud project. It takes
+about 20 minutes, including a one-time Google Cloud setup.
 
 ### Requirements
 - A recent version of [Android Studio](https://developer.android.com/studio)
@@ -159,7 +174,7 @@ Plug in your phone, select it in Android Studio's device menu, and press **Run �
 |---|---|
 | *"Google refused sign-in (code 10)"* or *DEVELOPER_ERROR* | The package name or SHA-1 in your OAuth client doesn't match the build. Check steps 2–4. Note that each computer has its own debug key, so it has its own SHA-1. |
 | *Code 7 / network error* when connecting | Usually the same cause as code 10. Otherwise, check your internet connection. |
-| *"Access blocked"* or *"app not available"* | Add your Google account under **Test users** (step 4.3). |
+| *"Access blocked"* or *"app not available"* | If you installed the released APK, ask Dave to add your Google account as a tester. If you built the app yourself, add it under **Test users** (step 4.3). |
 | The app reads an old version of a document | Tap ⟳ in the player. If Drive can't be reached, the app says so and plays the copy saved on your phone. Google sometimes takes a few seconds to make an edit available for download. |
 | No chapters, or the wrong ones | Use Google Docs' *Heading 1* style for chapter titles (*Format → Paragraph styles*), or start each chapter with a line like *Chapter 3*. |
 | A PDF or photo reads badly | Text recognition works best on sharp, well-lit, straight pages, and only for languages written in the Latin alphabet (English, French, Spanish, …). Handwriting isn't supported. |
