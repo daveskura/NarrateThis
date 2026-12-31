@@ -40,8 +40,9 @@ off and remembers where you stopped in every document.
   through the whole document, and *Start over*.
 - **Playback speed:** 0.75×, 0.9×, 1×, 1.25×, 1.5× and 2×.
 - **Choose the voice:**
-  - The default is Google's British English male narrator voice ("RJS").
+  - The default is Google's American English voice "IOM" (`en-us-x-iom-local`).
   - Adjust the pitch, from deeper to higher, and tap *Hear a sample*.
+  - Or pick any other English voice from the list.
   - Switch to any other speech engine installed on your phone, and choose from its voices.
   - Tip: [VoxSherpa TTS](https://play.google.com/store/search?q=VoxSherpa%20TTS&c=apps) is a
     free, open-source engine with very natural offline AI voices (Kokoro, Piper).
@@ -105,7 +106,7 @@ press Play. Allow it to get playback controls on the lock screen and in the noti
 
 ### Get the best voice
 For the default narrator voice to work **without internet**, open 🗣 Voice settings and tap
-**Download voice**. Then download *English (United Kingdom)* in Google's speech settings.
+**Get more voices**. Then download *English (United States)* in Google's speech settings.
 
 ---
 

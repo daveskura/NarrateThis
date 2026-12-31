@@ -598,8 +598,11 @@ private fun VoiceSheet(s: NarrationState, narrator: Narrator, onDismiss: () -> U
         ) {
             Text("Narrator voice", style = MaterialTheme.typography.titleLarge)
             Text(
-                if (s.usingGoogle) "Google · English (UK) · RJS"
-                else s.engines.find { it.name == s.engine }?.label ?: s.engine,
+                if (s.usingGoogle && s.usingNarratorVoice) "Google · English (US) · IOM"
+                else listOfNotNull(
+                    s.engines.find { it.name == s.engine }?.label ?: s.engine,
+                    s.voices.find { it.name == s.voiceName }?.label,
+                ).joinToString(" · "),
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 4.dp, bottom = 16.dp),
             )
@@ -620,50 +623,47 @@ private fun VoiceSheet(s: NarrationState, narrator: Narrator, onDismiss: () -> U
             }
             TextButton(onClick = narrator::previewVoice) { Text("Hear a sample") }
 
-            if (s.usingGoogle) {
+            if (s.usingGoogle && s.usingNarratorVoice) {
                 if (!s.narratorVoiceAvailable) {
                     Text(
-                        "This voice needs Google's speech engine. Install \"Speech Services by " +
+                        "The default voice needs Google's speech engine. Install \"Speech Services by " +
                             "Google\" from the Play Store.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 } else if (!s.narratorVoiceDownloaded) {
                     Text(
-                        "Download \"English (United Kingdom)\" so the voice also works without internet.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    OutlinedButton(onClick = narrator::openVoiceDownloads, Modifier.padding(top = 8.dp)) {
-                        Text("Download voice")
-                    }
-                }
-            } else {
-                HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                Text("Voice (tap to hear it)", style = MaterialTheme.typography.labelLarge)
-                if (s.voices.isEmpty()) {
-                    Text(
-                        "No voices yet. Open the engine's app and download a voice, then come back.",
+                        "Download \"English (United States)\" so the voice also works without internet.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                s.voices.forEach { v ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                narrator.setVoice(v.name)
-                                narrator.previewVoice()
-                            }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = v.name == s.voiceName, onClick = null)
-                        Spacer(Modifier.size(8.dp))
-                        Text(v.label, style = MaterialTheme.typography.bodyMedium)
-                    }
+            }
+
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            Text("Voice (tap to hear it)", style = MaterialTheme.typography.labelLarge)
+            if (s.voices.isEmpty()) {
+                Text(
+                    "No voices yet. Open the engine's app and download a voice, then come back.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            s.voices.forEach { v ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            narrator.setVoice(v.name)
+                            narrator.previewVoice()
+                        }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = v.name == s.voiceName, onClick = null)
+                    Spacer(Modifier.size(8.dp))
+                    Text(v.label, style = MaterialTheme.typography.bodyMedium)
                 }
-                OutlinedButton(onClick = narrator::openVoiceDownloads, Modifier.padding(top = 8.dp)) {
-                    Text("Get more voices")
-                }
+            }
+            OutlinedButton(onClick = narrator::openVoiceDownloads, Modifier.padding(top = 8.dp)) {
+                Text("Get more voices")
             }
 
             HorizontalDivider(Modifier.padding(vertical = 8.dp))

@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,7 +27,7 @@ data class NarrationState(
     val isPlaying: Boolean = false,
     val rate: Float = 1f,
     val pitch: Float = 1f,
-    /** Whether the UK "RJS" narrator voice exists in the speech engine at all. */
+    /** Whether the default "IOM" narrator voice exists in the speech engine at all. */
     val narratorVoiceAvailable: Boolean = true,
     /** Whether its offline copy is downloaded (so it works without internet). */
     val narratorVoiceDownloaded: Boolean = true,
@@ -34,12 +35,14 @@ data class NarrationState(
     val engine: String = GOOGLE_TTS,
     /** Speech engines installed on the phone. */
     val engines: List<EngineOption> = emptyList(),
-    /** Voices offered by the current engine (only listed for non-Google engines). */
+    /** Voices offered by the current engine. */
     val voices: List<VoiceOption> = emptyList(),
     val voiceName: String? = null,
     val ttsError: String? = null,
 ) {
     val usingGoogle: Boolean get() = engine == GOOGLE_TTS
+    /** Whether the voice in use is the app's default, Google's US "IOM". */
+    val usingNarratorVoice: Boolean get() = voiceName == null || voiceName.startsWith(NARRATOR_VOICE)
     val chunkCount: Int get() = doc?.chunks?.size ?: 0
     val progress: Float get() = if (chunkCount <= 1) 0f else index.toFloat() / (chunkCount - 1)
     val currentParagraph: Int get() = doc?.chunks?.getOrNull(index)?.paragraph ?: 0
@@ -52,6 +55,9 @@ data class EngineOption(val name: String, val label: String)
 data class VoiceOption(val name: String, val label: String)
 
 const val GOOGLE_TTS = "com.google.android.tts"
+
+/** Google's US English voice "IOM", the app's default narrator. */
+private const val NARRATOR_VOICE = "en-us-x-iom"
 
 /**
  * Speaks a document sentence by sentence with Android's TextToSpeech, and remembers the
@@ -314,10 +320,10 @@ class Narrator private constructor(private val context: Context) {
     /** Re-checks voices, e.g. after the user downloads voice data in the engine's app. */
     fun refreshVoice() {
         if (!ttsReady) return
-        if (_state.value.usingGoogle) applyNarratorVoice() else loadEngineVoices()
+        loadEngineVoices()
     }
 
-    /** Picks a voice of a non-Google engine. */
+    /** Picks one of the current engine's voices. */
     fun setVoice(name: String) {
         val voice = tts.voices?.find { it.name == name } ?: return
         tts.voice = voice
@@ -325,23 +331,44 @@ class Narrator private constructor(private val context: Context) {
         _state.update { it.copy(voiceName = name) }
     }
 
+    private fun Voice.isInstalled() =
+        TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in features.orEmpty()
+
     /**
      * Lists the current engine's voices (English ones, if it has any) and restores the voice
-     * the user last chose for this engine.
+     * the user last chose for this engine. Google's engine starts out with the "IOM" narrator.
      */
     private fun loadEngineVoices() {
+        val google = _state.value.usingGoogle
         val all = tts.voices.orEmpty().toList()
         val english = all.filter { it.locale.language == "en" }
         val options = (english.ifEmpty { all })
+            .filter { !google || it.isInstalled() }
             .sortedWith(compareBy({ it.locale.toString() }, { it.name }))
             .map { v ->
                 val locale = v.locale.getDisplayName().ifBlank { v.locale.toString() }
-                VoiceOption(v.name, if (v.name.contains(locale, ignoreCase = true)) v.name else "${v.name} · $locale")
+                val label = if (v.name.contains(locale, ignoreCase = true)) v.name else "${v.name} · $locale"
+                VoiceOption(v.name, if (v.isNetworkConnectionRequired) "$label · needs internet" else label)
             }
         val saved = prefs.getString(voiceKey(_state.value.engine), null)
         val current = saved?.let { name -> all.find { it.name == name } }
+            ?: if (google) narratorVoice(all) else null
         if (current != null && current.name != tts.voice?.name) tts.voice = current
-        _state.update { it.copy(voices = options, voiceName = current?.name ?: tts.voice?.name) }
+        _state.update {
+            it.copy(
+                voices = options,
+                voiceName = current?.name ?: tts.voice?.name,
+                narratorVoiceAvailable = narratorVoice(all) != null,
+                narratorVoiceDownloaded = all.any { v -> v.name == NARRATOR_VOICE_LOCAL && v.isInstalled() },
+            )
+        }
+    }
+
+    /** The "IOM" voice: the offline copy when it's downloaded, otherwise the online one. */
+    private fun narratorVoice(all: List<Voice>): Voice? {
+        val copies = listOf(NARRATOR_VOICE_LOCAL, NARRATOR_VOICE_NETWORK)
+            .mapNotNull { name -> all.find { it.name == name } }
+        return copies.firstOrNull { it.isInstalled() } ?: copies.firstOrNull()
     }
 
     /** Opens the current speech engine's screen for downloading voice data. */
@@ -366,26 +393,6 @@ class Narrator private constructor(private val context: Context) {
     }
 
     private fun voiceKey(engine: String) = "voice_$engine"
-
-    /**
-     * Uses Google's UK English "RJS" voice: the offline copy when it's downloaded, otherwise
-     * the online one. If neither exists, the engine's default voice is used.
-     */
-    private fun applyNarratorVoice() {
-        val voices = tts.voices.orEmpty().associateBy { it.name }
-        fun installed(name: String) = voices[name]?.takeIf {
-            TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features.orEmpty()
-        }
-        val voice = installed(NARRATOR_VOICE_LOCAL) ?: installed(NARRATOR_VOICE_NETWORK)
-            ?: voices[NARRATOR_VOICE_LOCAL] ?: voices[NARRATOR_VOICE_NETWORK]
-        if (voice != null && voice.name != tts.voice?.name) tts.voice = voice
-        _state.update {
-            it.copy(
-                narratorVoiceAvailable = voice != null,
-                narratorVoiceDownloaded = installed(NARRATOR_VOICE_LOCAL) != null,
-            )
-        }
-    }
 
     // ---- TTS plumbing ----
 
@@ -504,9 +511,8 @@ class Narrator private constructor(private val context: Context) {
         private const val SAMPLE_TEXT =
             "It was the best of times, it was the worst of times. " +
                 "It was the age of wisdom, it was the age of foolishness."
-        /** Google's UK English male voice "RJS", the app's narrator. */
-        private const val NARRATOR_VOICE_LOCAL = "en-gb-x-rjs-local"
-        private const val NARRATOR_VOICE_NETWORK = "en-gb-x-rjs-network"
+        private const val NARRATOR_VOICE_LOCAL = "$NARRATOR_VOICE-local"
+        private const val NARRATOR_VOICE_NETWORK = "$NARRATOR_VOICE-network"
         private const val LOOKAHEAD = 3
         private const val PARAGRAPH_PAUSE_MS = 350L
 
